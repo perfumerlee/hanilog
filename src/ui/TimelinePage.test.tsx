@@ -83,4 +83,30 @@ describe('TimelinePage filters', () => {
     expect(screen.getByText('17.6 kg')).toBeInTheDocument();
     expect(screen.getByText('오후 05:40')).toBeInTheDocument();
   });
+
+  it('keeps an open correction draft visible while the same day refreshes', async () => {
+    const event = {
+      id: 'weight-refresh', pet_id: 'pet-1', actor_id: 'user-1', performer_id: 'user-1', event_type: 'weight' as const,
+      occurred_at: '2026-11-05T08:40:00.000Z', recorded_at: '2026-11-05T08:41:00.000Z',
+      occurrence_id: null, plan_version_id: null, value: { observed_value: 17.6 }, unit: 'kg',
+    };
+    let finishRefresh!: (result: { events: typeof event[]; revisions: [] }) => void;
+    const loadDayEvents = vi.fn()
+      .mockResolvedValueOnce({ events: [event], revisions: [] })
+      .mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve; }));
+    const pet = { id: 'pet-1', household_id: 'house-1', name: '합성 반려견', timezone: 'Asia/Seoul' };
+    const view = (version: number, loading: boolean) => <MemoryRouter initialEntries={['/timeline?date=2026-11-05']}>
+      <TimelinePage pet={pet} events={[]} revisions={[]} userId="user-1" dateFilter="2026-11-05"
+        setDateFilter={vi.fn()} loading={loading} loadDayEvents={loadDayEvents} refreshVersion={version}
+        onReviseEvent={vi.fn().mockResolvedValue(true)} />
+    </MemoryRouter>;
+    const { rerender } = render(view(0, false));
+    await screen.findByText('17.6 kg');
+    fireEvent.click(screen.getByRole('button', { name: '수정' }));
+    fireEvent.change(screen.getByLabelText('기록값'), { target: { value: '17.9' } });
+    rerender(view(1, true));
+    expect(screen.getByLabelText('기록값')).toHaveValue(17.9);
+    finishRefresh({ events: [event], revisions: [] });
+    await waitFor(() => expect(screen.getByLabelText('기록값')).toHaveValue(17.9));
+  });
 });

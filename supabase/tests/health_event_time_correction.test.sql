@@ -1,5 +1,5 @@
 begin;
-select plan(9);
+select plan(13);
 
 insert into auth.users(id,aud,role,email,encrypted_password,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
 values
@@ -38,6 +38,25 @@ select is((select count(*)::integer from public.audit_log where target_id=curren
   and reason_code='USER_OCCURRENCE_TIME_CORRECTED'),1,'correction leaves one audit entry');
 select is((select count(*)::integer from public.health_event_revisions where event_id=current_setting('test.time_event')::uuid),
   1,'idempotent correction adds exactly one revision');
+
+set local role authenticated;
+select set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000181","role":"authenticated"}',true);
+select set_config('test.exercise_event',(public.record_health_event(
+  current_setting('test.time_pet')::uuid,'exercise','2026-11-01T01:00:00Z',null,
+  '{"activity_started_at":"2026-11-01T01:00:00Z","activity_ended_at":"2026-11-01T02:00:00Z","activity_state":"COMPLETED","activity_duration_seconds":3600,"observed_value":60}'::jsonb,
+  '분','00000000-0000-4000-8000-000000000187'::uuid,'Asia/Seoul'
+)->>'event_id'),true);
+select ok(current_setting('test.exercise_event')<>'' ,'synthetic completed exercise saved');
+select set_config('test.exercise_revision',public.correct_health_event_time(
+  current_setting('test.exercise_event')::uuid,0,'2026-11-01T01:15:00Z',
+  '00000000-0000-4000-8000-000000000188'::uuid)::text,true);
+select is((select (patch->'value'->>'activity_duration_seconds')::integer from public.health_event_revisions
+  where id=current_setting('test.exercise_revision')::uuid),2700,'corrected start recalculates duration');
+select is((select (patch->'value'->>'observed_value')::numeric from public.health_event_revisions
+  where id=current_setting('test.exercise_revision')::uuid),45::numeric,'corrected duration is displayed in minutes');
+select throws_ok($$select public.correct_health_event_time(current_setting('test.exercise_event')::uuid,1,
+  '2026-11-01T02:30:00Z','00000000-0000-4000-8000-000000000189'::uuid)$$,
+  '22023','EXERCISE_START_AFTER_END','exercise start cannot move past the end');
 
 select * from finish();
 rollback;

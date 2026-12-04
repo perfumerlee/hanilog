@@ -1848,20 +1848,24 @@ export function TimelinePage(props: {
     key: '', events: [], revisions: [], error: false,
   });
   const dayKey = `${pet.id}:${dateFilter}:${refreshVersion ?? 0}`;
+  const dayPrefix = `${pet.id}:${dateFilter}:`;
+  const hasVisibleDay = dayResult.key.startsWith(dayPrefix);
   useEffect(() => {
     if (!loadDayEvents) return;
     let active = true;
     void loadDayEvents(pet.id, dateFilter, pet.timezone).then((result) => {
       if (active) setDayResult({ key: dayKey, ...result, error: false });
     }).catch(() => {
-      if (active) setDayResult({ key: dayKey, events: [], revisions: [], error: true });
+      if (active) setDayResult((previous) => previous.key.startsWith(dayPrefix)
+        ? { ...previous, key: dayKey, error: true }
+        : { key: dayKey, events: [], revisions: [], error: true });
     });
     return () => { active = false; };
-  }, [loadDayEvents, pet.id, pet.timezone, dateFilter, dayKey]);
-  const loading = props.loading || (Boolean(loadDayEvents) && dayResult.key !== dayKey);
-  const loadError = Boolean(loadDayEvents) && dayResult.key === dayKey && dayResult.error;
-  const sourceEvents = loadDayEvents ? dayResult.key === dayKey ? dayResult.events : [] : events;
-  const sourceRevisions = loadDayEvents ? dayResult.key === dayKey ? dayResult.revisions : [] : revisions;
+  }, [loadDayEvents, pet.id, pet.timezone, dateFilter, dayKey, dayPrefix]);
+  const loading = loadDayEvents ? !hasVisibleDay : props.loading;
+  const loadError = Boolean(loadDayEvents) && dayResult.key === dayKey && dayResult.error && dayResult.events.length === 0;
+  const sourceEvents = loadDayEvents ? hasVisibleDay ? dayResult.events : [] : events;
+  const sourceRevisions = loadDayEvents ? hasVisibleDay ? dayResult.revisions : [] : revisions;
   const dailyEvents = sourceEvents
     .filter((event) => localDateKey(event.occurred_at, pet.timezone) === dateFilter)
     .sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at));
@@ -1917,6 +1921,7 @@ export function TimelinePage(props: {
       {!loading && !loadError && <small>{filteredEvents.length} / {dailyEvents.length}개 기록 표시</small>}
     </section>
     {loading && <p role="status" className="load-state">서버에서 기록을 확인하고 있습니다…</p>}
+    {!loading && loadDayEvents && dayResult.key !== dayKey && <p role="status" className="small-note">기록을 새로 확인하고 있습니다…</p>}
     {!loading && loadError && <p role="alert" className="inline-error">이 날짜의 서버 기록을 불러오지 못했습니다. 새로고침 후 다시 확인해 주세요.</p>}
     {!loading && !loadError && dailyEvents.length === 0 && <section className="panel empty-panel">
       <span className="empty-illustration" aria-hidden="true">◷</span><h2>이 날짜에 서버 기록이 없습니다</h2>
@@ -2003,6 +2008,7 @@ function TimelineCorrectionEditor({ event, value, revision, onSave, onCorrectTim
   direct?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [draftRevision, setDraftRevision] = useState(revision);
   const [amount, setAmount] = useState(String(value.observed_value ?? value.administered_dose_value ?? ''));
   const [targetWeight, setTargetWeight] = useState(String(value.target_weight_kg ?? ''));
   const [note, setNote] = useState(String(value.note ?? ''));
@@ -2033,26 +2039,44 @@ function TimelineCorrectionEditor({ event, value, revision, onSave, onCorrectTim
       if (targetWeight.trim()) patchValue.target_weight_kg = Number(targetWeight);
       else patchValue.target_weight_kg = null;
     }
-    const success = await onSave(event.id, revision, 'CORRECT', { value: patchValue });
+    const success = await onSave(event.id, draftRevision, 'CORRECT', { value: patchValue });
     setBusy(false); if (success) setOpen(false); else setError('정정을 저장하지 못했습니다. 최신 기록을 확인해 주세요.');
   }
   async function voidEvent() {
     if (!window.confirm('이 기록을 무효화할까요? 원본과 감사 이력은 보존됩니다.')) return;
     setBusy(true); setError('');
-    const success = await onSave(event.id, revision, 'VOID', {});
+    const success = await onSave(event.id, open ? draftRevision : revision, 'VOID', {});
     setBusy(false); if (!success) setError('기록을 무효화하지 못했습니다. 최신 기록을 확인해 주세요.');
   }
   async function saveTime() {
     const parsed = new Date(occurredLocal);
     if (!Number.isFinite(parsed.getTime())) { setError('발생 시각을 확인해 주세요.'); return; }
+    if (event.event_type === 'exercise' && typeof value.activity_ended_at === 'string'
+      && parsed.getTime() >= Date.parse(value.activity_ended_at)) {
+      setError('운동 시작 시각은 종료 시각보다 빨라야 합니다.'); return;
+    }
     if (!onCorrectTime) return;
     setBusy(true); setError('');
-    const success = await onCorrectTime(event.id, revision, parsed.toISOString());
+    const success = await onCorrectTime(event.id, draftRevision, parsed.toISOString());
     setBusy(false); if (success) setOpen(false); else setError('시각을 수정하지 못했습니다. 서버 적용 상태와 최신 기록을 확인해 주세요.');
   }
   return <div className="timeline-correction">
     <div className="timeline-correction-actions">
-      <button type="button" className="text-button" aria-expanded={open} onClick={() => setOpen(!open)}>{direct ? '수정' : '수정·삭제'}</button>
+      <button type="button" className="text-button" aria-expanded={open} onClick={() => {
+        if (!open) {
+          setDraftRevision(revision); setError('');
+          setAmount(String(value.observed_value ?? value.administered_dose_value ?? ''));
+          setTargetWeight(String(value.target_weight_kg ?? ''));
+          setNote(String(value.note ?? ''));
+          setCondition(String(value.measurement_condition ?? ''));
+          setSource(String(value.measurement_source ?? ''));
+          setInsulinProduct(normalizeInsulinProductLabel(String(value.insulin_product_label ?? '')));
+          setMeal(String(value.meal_status ?? ''));
+          setElimination(String(value.observation_type ?? ''));
+          setOccurredLocal(localInputFromInstant(event.occurred_at));
+        }
+        setOpen(!open);
+      }}>{direct ? '수정' : '수정·삭제'}</button>
       {direct && <button type="button" className="text-button" disabled={busy} onClick={() => void voidEvent()}>삭제</button>}
     </div>
     {open && <div className="timeline-correction-fields">
@@ -2092,8 +2116,13 @@ function effectiveEventValue(value: Record<string, unknown>, revisions: EventRev
 
 function formatEventValue(event: HealthEvent, value = event.value ?? {}) {
   const pieces: string[] = [];
-  if (typeof value.observed_value === 'number' || typeof value.observed_value === 'string') pieces.push(
-    event.event_type === 'glucose' ? formatGlucoseValue(value.observed_value, event.unit) : `${value.observed_value}${event.unit ? ` ${event.unit}` : ''}`,
+  const endedAt = event.event_type === 'exercise' && typeof value.activity_ended_at === 'string'
+    ? Date.parse(value.activity_ended_at) : NaN;
+  const durationSeconds = Number.isFinite(endedAt) && endedAt > Date.parse(event.occurred_at)
+    ? Math.floor((endedAt - Date.parse(event.occurred_at)) / 1000) : null;
+  const observedValue = durationSeconds === null ? value.observed_value : Math.round(durationSeconds / 60 * 100) / 100;
+  if (typeof observedValue === 'number' || typeof observedValue === 'string') pieces.push(
+    event.event_type === 'glucose' ? formatGlucoseValue(observedValue, event.unit) : `${observedValue}${event.unit ? ` ${event.unit}` : ''}`,
   );
   if (typeof value.meal_status === 'string') pieces.push(mealStatusLabel(value.meal_status));
   if (typeof value.observed_value === 'number' && value.meal_status) pieces.push(`섭취량 ${value.observed_value}${event.unit ? ` ${event.unit}` : ''}`);
@@ -2105,7 +2134,7 @@ function formatEventValue(event: HealthEvent, value = event.value ?? {}) {
   if (event.event_type === 'insulin' && typeof value.insulin_product_label === 'string') {
     pieces.push(`제품 표기 ${value.insulin_product_label}`);
   }
-  if (typeof value.observed_value === 'number' && event.event_type === 'exercise') pieces.push(`활동 ${value.observed_value}${event.unit ?? ''}`);
+  if (typeof observedValue === 'number' && event.event_type === 'exercise') pieces.push(`활동 ${observedValue}${event.unit ?? ''}`);
   if (event.event_type === 'exercise' && value.activity_state === 'STARTED') pieces.push('진행 중 · 종료 기록 전');
   else if (event.event_type === 'exercise' && typeof value.activity_ended_at !== 'string') pieces.push('종료 시각 미기록');
   if (typeof value.activity_description === 'string') pieces.push(value.activity_description);
@@ -2125,7 +2154,7 @@ function ExerciseEndEditor({ event, value, revision, onSave }: {
   async function submit(formEvent: FormEvent<HTMLFormElement>) {
     formEvent.preventDefault();
     const ended = new Date(endedLocal);
-    const started = new Date(typeof value.activity_started_at === 'string' ? value.activity_started_at : event.occurred_at);
+    const started = new Date(event.occurred_at);
     if (!endedLocal || Number.isNaN(ended.getTime()) || ended.getTime() <= started.getTime()) {
       setMessage('종료 시각은 시작 시각보다 늦게 입력해 주세요.');
       return;
