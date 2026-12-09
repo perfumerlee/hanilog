@@ -69,6 +69,37 @@ describe('QuickRecordPage', () => {
     expect(screen.queryByText(/기록 시각/)).not.toBeInTheDocument();
   });
 
+  it('saves one cup of water as 250 mL without opening detailed inputs', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true);
+    render(<QuickRecordPage {...props} onSubmit={onSubmit} presetEventType="water" />);
+    expect(screen.getByText(/1컵 · 250 mL로 바로 기록합니다/)).toBeVisible();
+    expect(screen.getByText('상세 입력 · 시각과 메모').closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(screen.getByRole('button', { name: '바로 기록 저장' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ eventType: 'water', numericValue: '250', unit: 'mL' }), null));
+  });
+
+  it('starts an exercise immediately from its main action', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true);
+    render(<QuickRecordPage {...props} onSubmit={onSubmit} presetEventType="exercise" />);
+    expect(screen.getByText('상세 입력 · 시각과 메모').closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(screen.getByRole('button', { name: '운동 및 산책 시작' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ eventType: 'exercise', activityState: 'STARTED', description: '' }), null));
+  });
+
+  it('recalls only the latest written meal content without reusing its amount', async () => {
+    const previous = { id: 'previous-meal', pet_id: props.pet.id, event_type: 'meal' as const,
+      occurred_at: '2026-11-01T03:00:00Z', recorded_at: '2026-11-01T03:01:00Z', actor_id: props.userId,
+      performer_id: null, occurrence_id: null, plan_version_id: null, unit: 'g',
+      value: { note: '사료 100g과 간식', observed_value: 100, meal_status: 'ATE' } };
+    render(<QuickRecordPage {...props} demoOnly presetEventType="meal" events={[previous]} />);
+    fireEvent.click(screen.getByRole('button', { name: '최근 식사 내용 불러오기' }));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: /섭취 내용/ })).toHaveValue('사료 100g과 간식'));
+    expect(screen.getByLabelText('실제 섭취량 (선택)')).toHaveValue(null);
+    expect(screen.getByRole('radio', { name: '섭취 확인' })).not.toBeChecked();
+  });
+
   it('submits insulin amount and product without marking the user as performer', async () => {
     const onSubmit = vi.fn().mockResolvedValue(false);
     render(<QuickRecordPage {...props} onSubmit={onSubmit} />);

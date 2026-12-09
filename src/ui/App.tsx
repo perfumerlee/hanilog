@@ -1465,7 +1465,7 @@ export function QuickRecordPage(props: {
     const timer = window.setInterval(() => { const current = localDateTimeNow(); setCurrentLocal(current); if (!manuallyChosenTime.current) setOccurredLocal(current); }, 30_000);
     return () => window.clearInterval(timer);
   }, []);
-  const [numericValue, setNumericValue] = useState('');
+  const [numericValue, setNumericValue] = useState(initialEventType === 'water' ? '250' : '');
   const [targetOverride, setTargetWeight] = useState<string | null>(null);
   const [savedWeightTarget, setSavedWeightTarget] = useState<{ petId: string; target: number | null; error?: boolean } | null>(null);
   const demoTarget = weightSamples(props.events, props.revisions).target;
@@ -1479,7 +1479,7 @@ export function QuickRecordPage(props: {
     }).catch(() => { if (active) setSavedWeightTarget({ petId: pet.id, target: null, error: true }); });
     return () => { active = false; };
   }, [pet.id, online, props.demoOnly, props.events, props.revisions, eventType]);
-  const [unit, setUnit] = useState(initialEventType === 'meal' ? 'g' : '');
+  const [unit, setUnit] = useState(initialEventType === 'meal' ? 'g' : initialEventType === 'water' ? 'mL' : '');
   const [note, setNote] = useState('');
   const [mealStatus, setMealStatus] = useState('');
   const [eliminationType, setEliminationType] = useState('');
@@ -1498,6 +1498,8 @@ export function QuickRecordPage(props: {
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
   const [activityMessage, setActivityMessage] = useState('');
+  const [loadingPreviousMeal, setLoadingPreviousMeal] = useState(false);
+  const [previousMealMessage, setPreviousMealMessage] = useState('');
   type Draft = { numericValue: string; unit: string; note: string; mealStatus: string; eliminationType: string;
     description: string; measurementSource: string; measurementCondition: string; doseAmount: string;
     insulinProductLabel: string };
@@ -1507,12 +1509,15 @@ export function QuickRecordPage(props: {
     drafts.current[eventType] = { numericValue, unit, note, mealStatus, eliminationType, description,
       measurementSource, measurementCondition, doseAmount, insulinProductLabel };
     const draft = drafts.current[next];
-    setNumericValue(draft?.numericValue ?? ''); setUnit(draft?.unit ?? (next === 'meal' ? 'g' : '')); setNote(draft?.note ?? '');
+    setNumericValue(draft?.numericValue ?? (next === 'water' ? '250' : ''));
+    setUnit(draft?.unit ?? (next === 'meal' ? 'g' : next === 'water' ? 'mL' : ''));
+    setNote(draft?.note ?? '');
     setMealStatus(draft?.mealStatus ?? ''); setEliminationType(draft?.eliminationType ?? '');
     setDescription(draft?.description ?? ''); setMeasurementSource(draft?.measurementSource ?? '');
     setMeasurementCondition(draft?.measurementCondition ?? ''); setDoseAmount(draft?.doseAmount ?? '');
     setInsulinProductLabel(draft?.insulinProductLabel ?? '');
     setFormError('');
+    setPreviousMealMessage('');
     setShowAllRecordTypes(!primaryRecordTypes.includes(next));
     setEventType(next);
   }
@@ -1547,6 +1552,49 @@ export function QuickRecordPage(props: {
     const saved = await props.onSaveInsulinDefault(product);
     setSavingInsulinDefault(false);
     setInsulinDefaultMessage(saved ? '이 반려동물의 기본 제품으로 저장했습니다.' : '기본 제품을 저장하지 못했습니다. 연결과 권한을 확인해 주세요.');
+  }
+
+  async function loadPreviousMeal() {
+    if (loadingPreviousMeal || !online) return;
+    setLoadingPreviousMeal(true);
+    setPreviousMealMessage('');
+    try {
+      let mealEvents = props.events.filter((item) => item.event_type === 'meal');
+      let mealRevisions = props.revisions;
+      if (!props.demoOnly && supabase) {
+        const result = await supabase.from('health_events')
+          .select('id,pet_id,actor_id,performer_id,event_type,occurred_at,recorded_at,occurrence_id,plan_version_id,value,unit')
+          .eq('pet_id', pet.id).eq('event_type', 'meal')
+          .order('occurred_at', { ascending: false }).limit(100);
+        if (result.error) throw result.error;
+        mealEvents = (result.data ?? []) as HealthEvent[];
+        const ids = mealEvents.map((item) => item.id);
+        if (ids.length) {
+          const revisionsResult = await supabase.from('health_event_revisions')
+            .select('id,event_id,revision_no,revision_kind,patch,reason_code,actor_id,recorded_at').in('event_id', ids);
+          if (revisionsResult.error) throw revisionsResult.error;
+          mealRevisions = (revisionsResult.data ?? []) as EventRevision[];
+        }
+      }
+      const previous = [...mealEvents].sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at))
+        .map((item) => {
+          const revisions = mealRevisions.filter((revision) => revision.event_id === item.id)
+            .sort((a, b) => a.revision_no - b.revision_no);
+          return { item, revisions, value: effectiveEventValue(item.value, revisions) };
+        })
+        .find(({ revisions, value }) => revisions.at(-1)?.revision_kind !== 'VOID'
+          && typeof value.note === 'string' && value.note.trim());
+      if (!previous) {
+        setPreviousMealMessage('불러올 이전 식사 내용이 없습니다.');
+      } else {
+        setNote(String(previous.value.note));
+        setPreviousMealMessage(`${dateTimeInTimezone(previous.item.occurred_at, pet.timezone)}에 작성한 섭취 내용을 불러왔습니다. 저장 전 내용을 확인해 주세요.`);
+      }
+    } catch {
+      setPreviousMealMessage('이전 식사 내용을 불러오지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.');
+    } finally {
+      setLoadingPreviousMeal(false);
+    }
   }
 
   async function finishExerciseSession() {
@@ -1590,7 +1638,9 @@ export function QuickRecordPage(props: {
       return;
     }
     const fields: EventEntryFields = {
-      eventType, occurredLocal, note, numericValue, targetWeight, unit: eventType === 'meal' ? 'g' : unit, mealStatus, eliminationType, description,
+      eventType, occurredLocal, note, numericValue: eventType === 'water' ? numericValue || '250' : numericValue,
+      targetWeight, unit: eventType === 'meal' ? 'g' : eventType === 'water' ? unit || 'mL' : unit,
+      mealStatus, eliminationType, description,
       measurementSource, measurementCondition, doseAmount, doseUnit: eventType === 'insulin' ? 'U' : '', insulinProductLabel,
     };
     const validation = validateEventEntry(fields);
@@ -1602,8 +1652,8 @@ export function QuickRecordPage(props: {
     const saved = await onSubmit(fields, null);
     setSaving(false);
     if (saved) {
-      setNumericValue('');
-      setUnit(eventType === 'meal' ? 'g' : '');
+      setNumericValue(eventType === 'water' ? '250' : '');
+      setUnit(eventType === 'meal' ? 'g' : eventType === 'water' ? 'mL' : '');
       setNote('');
       setDescription('');
       setMeasurementSource('');
@@ -1612,6 +1662,7 @@ export function QuickRecordPage(props: {
       setInsulinProductLabel(normalizeInsulinProductLabel(pet.default_insulin_product));
       setMealStatus('');
       setEliminationType('');
+      setPreviousMealMessage('');
     }
   }
 
@@ -1640,7 +1691,7 @@ export function QuickRecordPage(props: {
         <button type="button" className="record-more-types" aria-expanded={showAllRecordTypes}
           onClick={() => setShowAllRecordTypes((current) => !current)}>{showAllRecordTypes ? '다른 기록 종류 접기' : '다른 기록 종류 보기'}</button>
       </fieldset>
-      {eventType !== 'exercise' && <div className="actual-occurrence-field">
+      {eventType !== 'exercise' && eventType !== 'water' && <div className="actual-occurrence-field">
         <label className="field-label">실제 발생 시각
           <input aria-label="실제 발생 시각" type="datetime-local" required value={occurredLocal}
             onChange={(event) => { manuallyChosenTime.current = true; setOccurredLocal(event.target.value); }} />
@@ -1679,16 +1730,15 @@ export function QuickRecordPage(props: {
             <label className="field-label full-field">섭취 내용 (선택)<textarea rows={3} maxLength={1000} value={note}
               onChange={(event) => setNote(event.target.value)} placeholder="먹은 음식이나 평소와 다른 점을 적어 주세요" />
               <small>{note.length}/1000</small></label>
+            <div className="full-field"><button type="button" className="button-secondary" disabled={!online || loadingPreviousMeal}
+              onClick={() => void loadPreviousMeal()}>{loadingPreviousMeal ? '불러오는 중…' : '최근 식사 내용 불러오기'}</button>
+              {previousMealMessage && <p role="status" className="small-note">{previousMealMessage}</p>}</div>
           </>}
-          {eventType === 'water' && <>
-            <label className="field-label">관찰한 음수량 (선택)<input type="number" inputMode="decimal" step="any" value={numericValue} onChange={(event) => setNumericValue(event.target.value)} /></label>
-            <label className="field-label">단위 (선택)<input value={unit} onChange={(event) => setUnit(event.target.value)} /></label>
-          </>}
+          {eventType === 'water' && <p className="activity-start-hint">{numericValue === '250' && unit === 'mL' ? '1컵 · ' : ''}{numericValue || '250'} {unit || 'mL'}로 바로 기록합니다. 실제 양이 다르면 상세 입력에서 바꿔 주세요.</p>}
           {eventType === 'elimination' && <RecordChoices label="관찰한 유형" value={eliminationType} onChange={setEliminationType}
             options={[{ value: 'URINATION', label: '배뇨' }, { value: 'BOWEL_MOVEMENT', label: '배변' }, { value: 'BOTH', label: '배변·배뇨 둘 다' }]} />}
           {eventType === 'exercise' && <>
             {!activeExercise && <p className="small-note">중간에 배변·배뇨 등 다른 일을 별도로 기록해도 시작한 타이머는 유지됩니다.</p>}
-            <label className="field-label">활동 내용 (선택)<input value={description} onChange={(event) => setDescription(event.target.value)} placeholder="예: 산책" /></label>
           </>}
           {eventType === 'insulin' && <>
             <div className="field-label insulin-product-field">인슐린 제품
@@ -1752,6 +1802,19 @@ export function QuickRecordPage(props: {
           </label></>}
           <details className="record-details full-field" key={eventType}>
             <summary>상세 입력 · 시각과 메모</summary><div className="form-grid">
+            {eventType === 'water' && <>
+              <label className="field-label">관찰한 음수량<input type="number" inputMode="decimal" min="0" step="any" value={numericValue} onChange={(event) => setNumericValue(event.target.value)} /></label>
+              <label className="field-label">단위<input value={unit} onChange={(event) => setUnit(event.target.value)} /></label>
+              <div className="actual-occurrence-field full-field"><label className="field-label">실제 발생 시각
+                <input aria-label="실제 발생 시각" type="datetime-local" required value={occurredLocal}
+                  onChange={(event) => { manuallyChosenTime.current = true; setOccurredLocal(event.target.value); }} />
+                <small>기기 현재 시각 {currentLocal.replace('T', ' ')} · 기기 시간대 기준</small></label>
+                <button type="button" className="text-button actual-time-action" onClick={() => {
+                  manuallyChosenTime.current = false; setOccurredLocal(localDateTimeNow());
+                }}>현재 시각 적용</button></div>
+            </>}
+            {eventType === 'exercise' && <label className="field-label">활동 내용 (선택)<input value={description}
+              onChange={(event) => setDescription(event.target.value)} placeholder="예: 산책" /></label>}
             {eventType === 'glucose' && <>            <label className="field-label">측정 출처 (선택)<input maxLength={120} value={measurementSource} onChange={(event) => setMeasurementSource(event.target.value)} placeholder="예: 혈당계, 병원 검사" /></label>
 </>}
             {eventType !== 'symptom' && eventType !== 'meal' && <>          <label className="field-label full-field">메모 (선택)
@@ -1766,7 +1829,7 @@ export function QuickRecordPage(props: {
         <div className="record-save-bar"><p className="small-note">{props.demoOnly ? '데모 미리보기 · 서버 저장 안 됨' : '서버 확인 후 저장 결과를 알려드려요'}</p>
         <button className={eventType === 'insulin' ? 'submit-button insulin-submit' : 'submit-button'}
           type="submit" disabled={saving || !online || (eventType === 'exercise' && !!activeExercise)}>
-          {saving ? (props.demoOnly ? '데모 화면 반영 중…' : '서버 확인 중…') : eventType === 'exercise' ? '운동 및 산책 시작 · 저장' : props.demoOnly ? '데모 화면에만 추가 (저장 안 됨)' : '기록 저장'}
+          {saving ? (props.demoOnly ? '데모 화면 반영 중…' : '서버 확인 중…') : eventType === 'exercise' ? '운동 및 산책 시작' : props.demoOnly ? '데모 화면에만 추가 (저장 안 됨)' : eventType === 'water' ? '바로 기록 저장' : '기록 저장'}
         </button>
         </div>
         {!online && <p className="small-note">오프라인에서는 서버 저장을 시도하지 않습니다. 입력은 확정 기록이 아닙니다.</p>}
