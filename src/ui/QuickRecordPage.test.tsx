@@ -28,10 +28,20 @@ describe('QuickRecordPage', () => {
   });
   it('exposes the record types as accessible radio choices', () => {
     render(<QuickRecordPage {...props} />);
+    expect(screen.getByRole('button', { name: '다른 기록 종류 접기' })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('radio', { name: '음수' })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: '무엇을 기록할까요?' })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: /혈당/ })).toBeInTheDocument();
     expect(within(screen.getByRole('group', { name: '무엇을 기록할까요?' })).getByRole('radio', { name: /식사/ })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: /배변·배뇨/ })).toBeInTheDocument();
+  });
+
+  it('keeps the record list open across selections until the user folds it', () => {
+    render(<QuickRecordPage {...props} />);
+    fireEvent.click(screen.getByRole('radio', { name: '음수' }));
+    expect(screen.getByRole('button', { name: '다른 기록 종류 접기' })).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(screen.getByRole('button', { name: '다른 기록 종류 접기' }));
+    expect(screen.getByRole('button', { name: '다른 기록 종류 보기' })).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('offers and stores exercise-before/after glucose context as descriptive metadata', async () => {
@@ -140,13 +150,12 @@ it('preserves type-specific drafts without submitting when choices change', asyn
   const onSubmit = vi.fn().mockResolvedValue(false);
   render(<QuickRecordPage {...props} onSubmit={onSubmit} />);
   fireEvent.change(screen.getByLabelText('측정값'), { target: { value: '164' } });
-  fireEvent.click(screen.getByRole('button', { name: '다른 기록 종류 보기' }));
   fireEvent.click(screen.getByRole('radio', { name: '식사' }));
   fireEvent.click(screen.getByRole('radio', { name: '일부 섭취' }));
   expect(onSubmit).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('radio', { name: '혈당' }));
   expect(screen.getByLabelText('측정값')).toHaveValue(164);
-  fireEvent.click(screen.getByRole('button', { name: '다른 기록 종류 보기' }));
+  expect(screen.getByRole('button', { name: '다른 기록 종류 접기' })).toHaveAttribute('aria-expanded', 'true');
   fireEvent.click(screen.getByRole('radio', { name: '식사' }));
   expect(screen.getByRole('radio', { name: /일부 섭취/ })).toBeChecked();
   fireEvent.click(screen.getByRole('button', { name: '기록 저장' }));

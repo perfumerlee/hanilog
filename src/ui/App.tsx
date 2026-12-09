@@ -1491,7 +1491,7 @@ export function QuickRecordPage(props: {
   const insulinProductDefaultRef = useRef({ petId: pet.id, value: normalizeInsulinProductLabel(pet.default_insulin_product) });
   const [savingInsulinDefault, setSavingInsulinDefault] = useState(false);
   const [insulinDefaultMessage, setInsulinDefaultMessage] = useState('');
-  const [showAllRecordTypes, setShowAllRecordTypes] = useState(!primaryRecordTypes.includes(initialEventType));
+  const [showAllRecordTypes, setShowAllRecordTypes] = useState(true);
   const visibleEventOptions = showAllRecordTypes
     ? eventOptions
     : eventOptions.filter((option) => primaryRecordTypes.includes(option.type) || option.type === eventType);
@@ -1518,7 +1518,6 @@ export function QuickRecordPage(props: {
     setInsulinProductLabel(draft?.insulinProductLabel ?? '');
     setFormError('');
     setPreviousMealMessage('');
-    setShowAllRecordTypes(!primaryRecordTypes.includes(next));
     setEventType(next);
   }
 
